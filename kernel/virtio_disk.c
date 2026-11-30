@@ -15,6 +15,7 @@
 #include "fs.h"
 #include "buf.h"
 #include "virtio.h"
+#include "devmon.h"
 
 // the address of virtio mmio register r.
 #define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
@@ -48,6 +49,8 @@ static struct disk {
   struct {
     struct buf *b;
     char status;
+    char write;         // 1 for a disk write, 0 for a read
+    uint64 start;       // r_time() when the request was submitted
   } info[NUM];
 
   // disk command headers.
@@ -68,6 +71,7 @@ virtio_disk_init(void)
   if (*R(VIRTIO_MMIO_MAGIC_VALUE) != 0x74726976 ||
       *R(VIRTIO_MMIO_VERSION) != 2 || *R(VIRTIO_MMIO_DEVICE_ID) != 2 ||
       *R(VIRTIO_MMIO_VENDOR_ID) != 0x554d4551) {
+    devmon_error(DEV_DISK, DEVERR_DISK_DEVICE);
     panic("could not find virtio disk");
   }
 
@@ -100,8 +104,10 @@ virtio_disk_init(void)
 
   // re-read status to ensure FEATURES_OK is set.
   status = *R(VIRTIO_MMIO_STATUS);
-  if (!(status & VIRTIO_CONFIG_S_FEATURES_OK))
+  if (!(status & VIRTIO_CONFIG_S_FEATURES_OK)) {
+    devmon_error(DEV_DISK, DEVERR_DISK_DEVICE);
     panic("virtio disk FEATURES_OK unset");
+  }
 
   // initialize queue 0.
   *R(VIRTIO_MMIO_QUEUE_SEL) = 0;
@@ -270,6 +276,9 @@ virtio_disk_rw(struct buf *b, int write)
   // record struct buf for virtio_disk_intr().
   b->disk = 1;
   disk.info[idx[0]].b = b;
+  disk.info[idx[0]].write = write;
+  disk.info[idx[0]].start = r_time();
+  devmon_count(DEV_DISK, write, BSIZE);
 
   // tell the device the first index in our chain of descriptors.
   disk.avail->ring[disk.avail->idx % NUM] = idx[0];
@@ -319,10 +328,19 @@ virtio_disk_intr()
     io_fence();
     int id = disk.used->ring[disk.used_idx % NUM].id;
 
-    if (disk.info[id].status != 0)
-      panic("virtio_disk_intr status");
-
+    int status = disk.info[id].status;
+    uint64 cycles = r_time() - disk.info[id].start;
     struct buf *b = disk.info[id].b;
+
+    devmon_latency(DEV_DISK, cycles);
+    if (status != 0) {
+      // A real device error: record it and let a later bread() retry
+      // instead of panicking.  QEMU's virtio-blk does not normally fail.
+      devmon_error(DEV_DISK, DEVERR_DISK_IO);
+      if (!disk.info[id].write)
+        b->valid = 0;
+    }
+
     b->disk = 0; // disk is done with buf
     wakeup(b);
 

@@ -22,6 +22,44 @@
 #include "file.h"
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
+
+// Non-device inodes do not use major/minor. Reuse minor to store permission
+// bits persistently, leaving struct dinode (and thus fs.img) unchanged.
+// PERM_STORED distinguishes an explicitly stored mode from the legacy
+// minor==0 case, which means "no chmod yet" and gets the default mode.
+#define PERM_STORED 0x2000
+
+static ushort
+perm_decode(short minor)
+{
+  return (minor & PERM_STORED) ? (ushort)(minor & PERM_MASK) : PERM_DEFAULT;
+}
+
+static short
+perm_encode(ushort mode)
+{
+  return (short)(PERM_STORED | (mode & PERM_MASK));
+}
+
+// Kernel enforcement point for file permissions.  The owner bits apply when
+// the calling process owns the file; everyone else uses the "other" bits.
+// xv6 has no groups, so the middle three bits are intentionally ignored.
+int
+perm_granted(struct inode *ip, int need)
+{
+  struct proc *p = myproc();
+  int uid = p == 0 ? 0 : p->uid;
+  int bits = (uid == ip->uid) ? PERM_OWNER(ip->mode) : PERM_OTHER(ip->mode);
+
+  if ((need & PERM_NEED_READ) && !(bits & 4))
+    return 0;
+  if ((need & PERM_NEED_WRITE) && !(bits & 2))
+    return 0;
+  if ((need & PERM_NEED_EXEC) && !(bits & 1))
+    return 0;
+  return 1;
+}
+
 // there should be one superblock per disk device, but we run with
 // only one device
 struct superblock sb;
@@ -233,8 +271,11 @@ iupdate(struct inode *ip)
   bp = bread(ip->dev, IBLOCK(ip->inum, sb));
   dip = (struct dinode *)bp->data + ip->inum % IPB;
   dip->type = ip->type;
-  dip->major = ip->major;
-  dip->minor = ip->minor;
+  // Devices keep their real major/minor; other files store uid in major
+  // and permission bits in minor, so struct dinode stays unchanged.
+  dip->major = ip->type == T_DEVICE ? ip->major : (short)ip->uid;
+  // Devices keep their real minor number; other files store their mode.
+  dip->minor = ip->type == T_DEVICE ? ip->minor : perm_encode(ip->mode);
   dip->nlink = ip->nlink;
   dip->size = ip->size;
   memmove(dip->addrs, ip->addrs, sizeof(ip->addrs));
@@ -309,6 +350,13 @@ ilock(struct inode *ip)
     ip->major = dip->major;
     ip->minor = dip->minor;
     ip->nlink = dip->nlink;
+    if (ip->type == T_DEVICE) {
+      ip->mode = PERM_DEFAULT;
+      ip->uid = 0;
+    } else {
+      ip->mode = perm_decode(dip->minor);
+      ip->uid = (ushort)dip->major;
+    }
     ip->size = dip->size;
     memmove(ip->addrs, dip->addrs, sizeof(ip->addrs));
     brelse(bp);
@@ -499,6 +547,8 @@ stati(struct inode *ip, struct stat *st)
   st->ino = ip->inum;
   st->type = ip->type;
   st->nlink = ip->nlink;
+  st->mode = ip->type == T_DEVICE ? PERM_DEFAULT : ip->mode;
+  st->uid = ip->type == T_DEVICE ? 0 : ip->uid;
   st->size = ip->size;
 }
 

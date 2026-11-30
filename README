@@ -46,3 +46,156 @@ You will need a RISC-V "newlib" tool chain from
 https://github.com/riscv/riscv-gnu-toolchain, and qemu compiled for
 riscv64-softmmu.  Once they are installed, and in your shell
 search path, you can run "make qemu".
+
+On Windows the build was verified with MSYS2 UCRT64 (riscv64-unknown-elf-gcc,
+make, gcc, perl, sed, and qemu-system-riscv64).  From PowerShell:
+
+  $env:PATH = 'C:\msys64\ucrt64\bin;C:\msys64\usr\bin;' + $env:PATH
+  make kernel/kernel fs.img
+  make qemu
+
+============================================================
+MODULE 1: FILE SYSTEM MANAGEMENT
+============================================================
+
+This phase extends the permission and audit code already present in the tree;
+it does not duplicate it.  Ownership and authorization were added on top.
+
+Permissions
+-----------
+* rwx bits are stored persistently in dinode.minor for every non-device inode
+  (a 0x2000 marker distinguishes an explicitly stored mode from a legacy
+  inode, which gets 0777).  The on-disk dinode layout is unchanged.
+* The kernel checks permissions on open(), read(), write(), unlink(), and
+  exec().  Owner bits apply when the process uid equals the file uid; the
+  "other" bits apply to everyone else.  uid 0 is an administrator identity
+  for chmod/chown authorization only; it does not bypass rwx bits.
+* chmod MODE PATH changes the mode of a regular file.  Only the owner or uid 0
+  may do so; denials are recorded in the audit log.
+
+Ownership
+---------
+* Each process has an effective uid and a saved uid, inherited by fork().
+  The first process starts as uid 0 and can drop to another uid with setuid.
+* New files and directories are owned by the creating process.  The owner is
+  stored in dinode.major for non-device inodes, so it survives reboot with
+  the file system.  Device inodes keep their real major/minor numbers.
+* chown UID PATH changes the owner of a file or directory.  It is allowed for
+  the current owner or uid 0.  Unauthorized attempts are audited as
+  DENIED-CHOWN and rejected in the kernel.
+* `ls -l` displays owner, mode (owner/other rwx and hexadecimal mode), type,
+  inode number, and size.  It uses a path-based stat so metadata is visible
+  even when a file has mode 0000.
+
+Audit log
+---------
+* 64-entry in-memory circular log with logical sequence numbers, pid,
+  operation, and filename (final path component).
+* Records OPEN, READ, WRITE, UNLINK, CHMOD, CHOWN, and EXEC, including denied
+  attempts (shown as DENIED-<OP>).  `audit` prints the newest records.
+
+Commands
+--------
+  id                 print the current uid
+  setuid UID         change the current process's uid (drop privileges)
+  su UID             setuid and exec a shell with that identity
+  chmod MODE PATH    change file permission bits (e.g. chmod 0644 f)
+  chown UID PATH     change file owner (owner or uid 0 only)
+  ls -l [PATH]       display permissions and owner
+  audit              display access history
+  permtest           automated permission enforcement test
+
+System calls added: chmod, chown, getaudit, setuid, getuid, statpath.
+
+Example session:
+
+  permtest                         # verifies rwx enforcement on open/read/write/exec/unlink
+  echo hello > own.txt
+  chown 1 own.txt
+  chmod 0400 own.txt
+  ls -l own.txt                    # r-- --- 0x100 u=1 ... own.txt
+  su 1                             # shell now runs as uid 1
+  cat own.txt                      # allowed: owner has read bit
+  echo x > own.txt                 # denied: owner has no write bit
+  chown 2 README                   # denied: uid 1 is neither owner nor uid 0
+  audit                            # shows DENIED-OPEN / DENIED-CHOWN records
+
+============================================================
+MODULE 2: DEVICE DRIVER MANAGEMENT
+============================================================
+
+Only the devices xv6 and QEMU actually provide are monitored: the 16550a UART
+used by the console and the virtio-blk device holding fs.img.  No hardware or
+device is invented.
+
+Usage and errors
+----------------
+* The existing UART and virtio drivers call small hooks in kernel/devmon.c.
+  They count console characters received/sent and disk requests/bytes.
+* Error records contain a sequence number, device id, and error type.
+  Observable types are UART overrun/parity/framing status bits, console input
+  drops when the input buffer is full, virtio request status failures, and
+  virtio initialization failures.
+* `deverr` displays the newest error records.  A failed virtio request no
+  longer panics: it is recorded, and a read buffer is marked invalid so a
+  later read retries.
+
+Performance
+-----------
+* Each virtio request records submission and completion `time` CSR values;
+  devmon keeps completed-operation count, total, minimum, and maximum cycles.
+  `devstat` prints counts, bytes, errors, and those cycle statistics.
+* The UART is a byte stream driven by interrupts, so there is no meaningful
+  per-request timing to report for it; `devstat` says so explicitly.
+
+Commands
+--------
+  devstat     display usage counters and performance statistics
+  deverr      display device error log
+  devtest     generate real disk I/O (write/read/sync/unlink) for a demo
+
+System calls added: getdevstat, getdeverr.
+
+Example session:
+
+  devstat
+  devtest
+  devstat                          # disk reads/writes and bytes increase
+  deverr                           # normally empty on QEMU (no hardware errors)
+
+Limitations (honest reporting)
+------------------------------
+* xv6 has no login, passwords, or groups.  uid is self-asserted by syscalls,
+  so this is an educational identity/ownership model, not a security boundary.
+  A uid-0 process may drop to any uid; a non-root process may only keep its
+  uid or return to its saved uid.  The group permission bits are stored for
+  conventional octal modes but the kernel deliberately ignores them.
+* The audit log and device statistics are in-memory only and are lost on
+  reboot.  Audit records store the basename of the path, and sequence numbers
+  are used instead of wall-clock timestamps.
+* QEMU's virtio-blk and 16550a do not normally report line or I/O errors.
+  Those hooks are implemented but will show no records unless the emulated
+  hardware actually sets the corresponding status bits.  Console input-drop
+  errors can be produced by filling the 128-byte input buffer while no
+  process is reading (e.g. during `stressfs`).
+* Cycle measurements include request queueing and virtual-device latency in
+  QEMU; they are not calibrated physical disk latency.
+
+============================================================
+TESTING THIS PHASE
+============================================================
+
+  make kernel/kernel fs.img
+  make qemu
+  permtest
+  id
+  ls -l README
+  chmod 0644 README
+  chown 1 README
+  su 1
+  audit
+  devstat
+  devtest
+  devstat
+  deverr
+  usertests          # or: usertests -q

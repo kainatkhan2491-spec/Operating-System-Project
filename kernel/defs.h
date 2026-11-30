@@ -10,6 +10,23 @@ struct sleeplock;
 struct stat;
 struct superblock;
 
+// audit.c
+void            auditinit(void);
+void            audit_log(int, const char*);
+void            audit_name(const char*, char*, int);
+int             audit_get(uint64, int);
+
+// devmon.c
+void            devmoninit(void);
+void            devmon_count(int, int, uint);
+void            devmon_latency(int, uint64);
+void            devmon_error(int, int);
+int             devmon_getstat(uint64);
+int             devmon_geterr(uint64, int);
+
+// fs.c
+int             perm_granted(struct inode *, int);
+
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);

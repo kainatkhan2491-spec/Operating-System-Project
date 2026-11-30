@@ -15,6 +15,8 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "audit.h"
+#include "devmon.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -227,6 +229,12 @@ sys_unlink(void)
 
   if (ip->nlink < 1)
     panic("unlink: nlink < 1");
+  // Deleting a file requires its write permission.
+  if (ip->type == T_FILE && !perm_granted(ip, PERM_NEED_WRITE)) {
+    audit_log(AUDIT_UNLINK | AUDIT_DENIED, path);
+    iunlockput(ip);
+    goto bad;
+  }
   if (ip->type == T_DIR && !isdirempty(ip)) {
     iunlockput(ip);
     goto bad;
@@ -247,6 +255,7 @@ sys_unlink(void)
 
   end_op();
 
+  audit_log(AUDIT_UNLINK, path);
   return 0;
 
 bad:
@@ -295,6 +304,8 @@ create(char *path, short type, short major, short minor)
   ip->major = major;
   ip->minor = minor;
   ip->nlink = 1;
+  ip->mode = PERM_DEFAULT;
+  ip->uid = myproc() == 0 ? 0 : myproc()->uid;
   iupdate(ip);
 
   if (type == T_DIR) { // Create . and .. entries.
@@ -365,6 +376,23 @@ sys_open(void)
     return -1;
   }
 
+  // Enforce permissions in the kernel, not just in user programs.
+  // Directories and devices keep their old behaviour; file modes are
+  // checked on every open and again on each read/write below.
+  if (ip->type == T_FILE) {
+    int wantread = !(omode & O_WRONLY);
+    int wantwrite = (omode & O_WRONLY) || (omode & O_RDWR);
+    int denied = (wantread && !perm_granted(ip, PERM_NEED_READ)) ||
+                 (wantwrite && !perm_granted(ip, PERM_NEED_WRITE)) ||
+                 ((omode & O_TRUNC) && !perm_granted(ip, PERM_NEED_WRITE));
+    if (denied) {
+      audit_log(AUDIT_OPEN | AUDIT_DENIED, path);
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+  }
+
   if ((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0) {
     if (f)
       fileclose(f);
@@ -381,6 +409,7 @@ sys_open(void)
     f->off = 0;
   }
   f->ip = ip;
+  audit_name(path, f->name, sizeof(f->name));
   f->readable = !(omode & O_WRONLY);
   f->writable = (omode & O_WRONLY) || (omode & O_RDWR);
 
@@ -391,6 +420,7 @@ sys_open(void)
   iunlock(ip);
   end_op();
 
+  audit_log(AUDIT_OPEN, path);
   return fd;
 }
 
@@ -527,4 +557,170 @@ sys_pipe(void)
     return -1;
   }
   return 0;
+}
+
+// uid 0 is the administrator identity; a process may also administer files
+// it owns.  xv6 has no login or authentication, so this is a demo convention
+// rather than a security boundary.
+static int
+may_admin(struct inode *ip)
+{
+  struct proc *p = myproc();
+
+  return p != 0 && (p->uid == 0 || p->uid == ip->uid);
+}
+
+// Change the permission bits of a regular file.  Only the owner or the
+// administrator identity may do so; denials are written to the audit log.
+uint64
+sys_chmod(void)
+{
+  char path[MAXPATH];
+  int mode;
+  struct inode *ip;
+
+  argint(1, &mode);
+  if (argstr(0, path, MAXPATH) < 0 || mode < 0 || mode > PERM_MASK)
+    return -1;
+
+  begin_op();
+  if ((ip = namei(path)) == 0) {
+    end_op();
+    return -1;
+  }
+  ilock(ip);
+  if (ip->type != T_FILE || !may_admin(ip)) {
+    audit_log(AUDIT_CHMOD | AUDIT_DENIED, path);
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  ip->mode = (ushort)mode;
+  iupdate(ip);
+  audit_log(AUDIT_CHMOD, path);
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
+
+// Change the owner of a file or directory.  Stored in dinode.major for
+// non-device inodes, so it survives unmount/reboot with the file system.
+uint64
+sys_chown(void)
+{
+  char path[MAXPATH];
+  int uid;
+  struct inode *ip;
+
+  argint(1, &uid);
+  if (argstr(0, path, MAXPATH) < 0 || uid < 0 || uid > UID_MAX)
+    return -1;
+
+  begin_op();
+  if ((ip = namei(path)) == 0) {
+    end_op();
+    return -1;
+  }
+  ilock(ip);
+  if ((ip->type != T_FILE && ip->type != T_DIR) || !may_admin(ip)) {
+    audit_log(AUDIT_CHOWN | AUDIT_DENIED, path);
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+
+  ip->uid = (ushort)uid;
+  iupdate(ip);
+  audit_log(AUDIT_CHOWN, path);
+  iunlockput(ip);
+  end_op();
+  return 0;
+}
+
+// Process identity.  Inherited by fork().  A process can keep its uid,
+// return to its saved uid, or drop privileges from uid 0; uid 0 cannot be
+// entered by an unprivileged process.
+uint64
+sys_setuid(void)
+{
+  int uid;
+  struct proc *p = myproc();
+
+  argint(0, &uid);
+  if (uid < 0 || uid > UID_MAX)
+    return -1;
+  if (uid != p->uid && uid != p->suid && p->uid != 0)
+    return -1;
+  if (p->uid == 0)
+    p->suid = uid;
+  p->uid = uid;
+  return 0;
+}
+
+uint64
+sys_getuid(void)
+{
+  return myproc()->uid;
+}
+
+// Device monitoring support.
+uint64
+sys_getdevstat(void)
+{
+  uint64 addr;
+
+  argaddr(0, &addr);
+  return devmon_getstat(addr);
+}
+
+uint64
+sys_getdeverr(void)
+{
+  uint64 addr;
+  int n;
+
+  argaddr(0, &addr);
+  argint(1, &n);
+  return devmon_geterr(addr, n);
+}
+
+// stat a path without opening it: allows metadata (permissions, owner) to
+// be displayed even when the file itself has no read permission.
+uint64
+sys_statpath(void)
+{
+  char path[MAXPATH];
+  uint64 addr;
+  struct inode *ip;
+  struct stat st;
+  struct proc *p = myproc();
+
+  argaddr(1, &addr);
+  if (argstr(0, path, MAXPATH) < 0)
+    return -1;
+
+  begin_op();
+  if ((ip = namei(path)) == 0) {
+    end_op();
+    return -1;
+  }
+  ilock(ip);
+  stati(ip, &st);
+  iunlockput(ip);
+  end_op();
+
+  return copyout(p->pagetable, p->sz, addr, (char *)&st, sizeof(st));
+}
+
+// Copy the newest audit records into a user array.
+uint64
+sys_getaudit(void)
+{
+  uint64 addr;
+  int n;
+
+  argaddr(0, &addr);
+  argint(1, &n);
+  return audit_get(addr, n);
 }

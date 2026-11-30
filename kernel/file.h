@@ -7,6 +7,7 @@ struct file {
   struct inode *ip;  // FD_INODE and FD_DEVICE
   uint off;          // FD_INODE
   short major;       // FD_DEVICE
+  char name[DIRSIZ + 1]; // basename, for audit logging
 };
 
 #define major(dev)  ((dev) >> 16 & 0xFFFF)
@@ -25,6 +26,8 @@ struct inode {
   short major;
   short minor;
   short nlink;
+  ushort mode; // permission bits (stored in dinode.minor for non-devices)
+  ushort uid;  // owner id (stored in dinode.major for non-devices)
   uint size;
   uint addrs[NDIRECT + 1];
 };

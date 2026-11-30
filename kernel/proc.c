@@ -223,6 +223,11 @@ userinit(void)
   p = allocproc();
   initproc = p;
 
+  // The first process starts as the administrator identity; it can drop
+  // to another uid with setuid() to demonstrate ownership checks.
+  p->uid = 0;
+  p->suid = 0;
+
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
@@ -274,6 +279,8 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->uid = p->uid;
+  np->suid = p->suid;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);

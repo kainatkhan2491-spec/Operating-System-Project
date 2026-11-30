@@ -10,6 +10,7 @@
 #include "sleeplock.h"
 #include "proc.h"
 #include "defs.h"
+#include "devmon.h"
 
 // the UART control registers are memory-mapped
 // at address UART0. this macro returns the
@@ -36,6 +37,9 @@
 #define LCR_BAUD_LATCH  (1 << 7) // special mode to set baud rate
 #define LSR             5        // line status register
 #define LSR_RX_READY    (1 << 0) // input is waiting to be read from RHR
+#define LSR_FE          (1 << 1) // framing error
+#define LSR_PE          (1 << 2) // parity error
+#define LSR_OE          (1 << 3) // overrun error
 #define LSR_TX_IDLE     (1 << 5) // THR can accept another character to send
 
 // for transmission.
@@ -96,6 +100,7 @@ uartwrite(char buf[], int n)
     tx_busy = 1;
   }
 
+  devmon_count(DEV_CONSOLE, 1, n);
   release(&tx_lock);
 }
 
@@ -118,6 +123,7 @@ uartputc_sync(int c)
   while ((ReadReg(LSR) & LSR_TX_IDLE) == 0)
     ;
   WriteReg(THR, c);
+  devmon_count(DEV_CONSOLE, 1, 1);
 
   if (panicking == 0)
     pop_off();
@@ -142,10 +148,22 @@ uartgetc(void)
 void
 uartintr(void)
 {
+  int lsr;
+
   ReadReg(ISR); // acknowledge the interrupt
+  lsr = ReadReg(LSR);
+
+  // QEMU's 16550a exposes these line-status error bits; report them if
+  // they are ever set rather than pretending they do not exist.
+  if (lsr & LSR_OE)
+    devmon_error(DEV_CONSOLE, DEVERR_LINE_OVERRUN);
+  if (lsr & LSR_PE)
+    devmon_error(DEV_CONSOLE, DEVERR_PARITY);
+  if (lsr & LSR_FE)
+    devmon_error(DEV_CONSOLE, DEVERR_FRAMING);
 
   acquire(&tx_lock);
-  if (ReadReg(LSR) & LSR_TX_IDLE) {
+  if (lsr & LSR_TX_IDLE) {
     // UART finished transmitting; wake up sending thread.
     tx_busy = 0;
     wakeup(&tx_chan);
@@ -158,5 +176,6 @@ uartintr(void)
     if (c == -1)
       break;
     consoleintr(c);
+    devmon_count(DEV_CONSOLE, 0, 1);
   }
 }

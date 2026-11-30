@@ -6,6 +6,10 @@
 #include "proc.h"
 #include "defs.h"
 #include "elf.h"
+#include "stat.h"
+#include "audit.h"
+#include "sleeplock.h"
+#include "file.h"
 
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
 
@@ -45,6 +49,12 @@ kexec(char *path, char **argv)
   }
   ilock(ip);
 
+  // Execute permission is checked inside the kernel.
+  if (ip->type == T_FILE && !perm_granted(ip, PERM_NEED_EXEC)) {
+    audit_log(AUDIT_EXEC | AUDIT_DENIED, path);
+    goto bad;
+  }
+
   // Read the ELF header.
   if (readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf))
     goto bad;
@@ -76,6 +86,7 @@ kexec(char *path, char **argv)
     if (loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
       goto bad;
   }
+  audit_log(AUDIT_EXEC, path);
   iunlockput(ip);
   end_op();
   ip = 0;

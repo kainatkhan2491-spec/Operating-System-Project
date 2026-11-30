@@ -21,6 +21,7 @@
 #include "riscv.h"
 #include "defs.h"
 #include "proc.h"
+#include "devmon.h"
 
 #define BACKSPACE 0x100       // erase the last output character
 #define C(x)      ((x) - '@') // Control-x
@@ -182,6 +183,9 @@ consoleintr(int c)
         cons.w = cons.e;
         wakeup(&cons.r);
       }
+    } else if (c != 0) {
+      // The console input buffer is full: this is an error xv6 can observe.
+      devmon_error(DEV_CONSOLE, DEVERR_INPUT_DROP);
     }
     break;
   }

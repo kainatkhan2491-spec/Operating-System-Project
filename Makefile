@@ -23,6 +23,8 @@ OBJS = \
   $K/log.o \
   $K/sleeplock.o \
   $K/file.o \
+  $K/audit.o \
+  $K/devmon.o \
   $K/pipe.o \
   $K/exec.o \
   $K/sysfile.o \
@@ -132,6 +134,16 @@ mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
 
 UPROGS=\
 	$U/_cat\
+	$U/_chmod\
+	$U/_chown\
+	$U/_setuid\
+	$U/_su\
+	$U/_id\
+	$U/_audit\
+	$U/_permtest\
+	$U/_devstat\
+	$U/_deverr\
+	$U/_devtest\
 	$U/_echo\
 	$U/_forktest\
 	$U/_grep\

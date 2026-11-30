@@ -12,6 +12,7 @@
 #include "file.h"
 #include "stat.h"
 #include "proc.h"
+#include "audit.h"
 
 struct devsw devsw[NDEV];
 struct {
@@ -35,6 +36,7 @@ filealloc(void)
   for (f = ftable.file; f < ftable.file + NFILE; f++) {
     if (f->ref == 0) {
       f->ref = 1;
+      f->name[0] = 0;
       release(&ftable.lock);
       return f;
     }
@@ -109,8 +111,11 @@ fileread(struct file *f, uint64 addr, int n)
 {
   int r = 0;
 
-  if (f->readable == 0 || n < 0)
+  if (f->readable == 0 || n < 0) {
+    if (f->type == FD_INODE && f->ip->type == T_FILE)
+      audit_log(AUDIT_READ | AUDIT_DENIED, f->name);
     return -1;
+  }
 
   if (f->type == FD_PIPE) {
     r = piperead(f->pipe, addr, n);
@@ -119,10 +124,19 @@ fileread(struct file *f, uint64 addr, int n)
       return -1;
     r = devsw[f->major].read(1, addr, n);
   } else if (f->type == FD_INODE) {
+    int isfile;
     ilock(f->ip);
+    isfile = f->ip->type == T_FILE;
+    if (isfile && !perm_granted(f->ip, PERM_NEED_READ)) {
+      iunlock(f->ip);
+      audit_log(AUDIT_READ | AUDIT_DENIED, f->name);
+      return -1;
+    }
     if ((r = readi(f->ip, 1, addr, f->off, n)) > 0)
       f->off += r;
     iunlock(f->ip);
+    if (isfile && r >= 0)
+      audit_log(AUDIT_READ, f->name);
   } else {
     panic("fileread");
   }
@@ -137,8 +151,11 @@ filewrite(struct file *f, uint64 addr, int n)
 {
   int r, ret = 0;
 
-  if (f->writable == 0 || n < 0)
+  if (f->writable == 0 || n < 0) {
+    if (f->type == FD_INODE && f->ip->type == T_FILE)
+      audit_log(AUDIT_WRITE | AUDIT_DENIED, f->name);
     return -1;
+  }
 
   if (f->type == FD_PIPE) {
     ret = pipewrite(f->pipe, addr, n);
@@ -160,6 +177,12 @@ filewrite(struct file *f, uint64 addr, int n)
 
       begin_op();
       ilock(f->ip);
+      if (f->ip->type == T_FILE && !perm_granted(f->ip, PERM_NEED_WRITE)) {
+        iunlock(f->ip);
+        end_op();
+        audit_log(AUDIT_WRITE | AUDIT_DENIED, f->name);
+        return -1;
+      }
       if ((r = writei(f->ip, 1, addr + i, f->off, n1)) > 0)
         f->off += r;
       iunlock(f->ip);
@@ -172,6 +195,8 @@ filewrite(struct file *f, uint64 addr, int n)
       i += r;
     }
     ret = (i == n ? n : -1);
+    if (ret == n && f->ip->type == T_FILE)
+      audit_log(AUDIT_WRITE, f->name);
   } else {
     panic("filewrite");
   }

@@ -11,6 +11,7 @@ void
 main()
 {
   if (cpuid() == 0) {
+    devmoninit();       // device counters, before any UART output
     consoleinit();
     printkinit();
     printk("\n");
@@ -27,6 +28,7 @@ main()
     binit();            // buffer cache
     iinit();            // inode table
     fileinit();         // file table
+    auditinit();        // file access audit log
     virtio_disk_init(); // emulated hard disk
     userinit();         // first user process
 

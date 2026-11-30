@@ -103,6 +103,14 @@ extern uint64 sys_link(void);
 extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
+extern uint64 sys_chmod(void);
+extern uint64 sys_getaudit(void);
+extern uint64 sys_chown(void);
+extern uint64 sys_setuid(void);
+extern uint64 sys_getuid(void);
+extern uint64 sys_getdevstat(void);
+extern uint64 sys_getdeverr(void);
+extern uint64 sys_statpath(void);
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
@@ -130,6 +138,14 @@ static uint64 (*syscalls[])(void) = {
   [SYS_mkdir]   = sys_mkdir,
   [SYS_close]   = sys_close,
   [SYS_sync]    = sys_sync,
+  [SYS_chmod]   = sys_chmod,
+  [SYS_getaudit] = sys_getaudit,
+  [SYS_chown]   = sys_chown,
+  [SYS_setuid]  = sys_setuid,
+  [SYS_getuid]  = sys_getuid,
+  [SYS_getdevstat] = sys_getdevstat,
+  [SYS_getdeverr] = sys_getdeverr,
+  [SYS_statpath] = sys_statpath,
   // clang-format on
 };
 
