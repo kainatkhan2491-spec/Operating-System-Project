@@ -35,8 +35,8 @@ main(void)
     if (st[i].completed == 0) {
       printf("%s no timed operations\n", devname(st[i].dev));
     } else {
-      printf("%s completed=%u min=%lu avg=%lu max=%lu\n",
-             devname(st[i].dev), st[i].completed, st[i].min_cycles,
+      printf("%s completed=%u min=%lu avg=%lu max=%lu\n", devname(st[i].dev),
+             st[i].completed, st[i].min_cycles,
              st[i].total_cycles / st[i].completed, st[i].max_cycles);
     }
   }

@@ -4,6 +4,9 @@
 #include <string.h>
 #include <fcntl.h>
 #include <assert.h>
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
 #define stat xv6_stat // avoid clash with host struct stat
 #include "kernel/types.h"
@@ -126,7 +129,7 @@ main(int argc, char *argv[])
   strcpy(de.name, ".");
   iappend(rootino, &de, sizeof(de));
 
- memset(&de, 0, sizeof(de));
+  memset(&de, 0, sizeof(de));
   de.inum = xshort(rootino);
   strcpy(de.name, "..");
   iappend(rootino, &de, sizeof(de));

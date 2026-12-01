@@ -40,7 +40,7 @@ main(void)
   printf("seq pid op name\n");
   for (i = 0; i < n; i++)
     printf("%u %u %s%s %s\n", recs[i].seq, recs[i].pid,
-           (recs[i].op & AUDIT_DENIED) ? "DENIED-" : "",
-           opname(recs[i].op), recs[i].name);
+           (recs[i].op & AUDIT_DENIED) ? "DENIED-" : "", opname(recs[i].op),
+           recs[i].name);
   exit(0);
 }

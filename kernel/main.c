@@ -11,7 +11,7 @@ void
 main()
 {
   if (cpuid() == 0) {
-    devmoninit();       // device counters, before any UART output
+    devmoninit(); // device counters, before any UART output
     consoleinit();
     printkinit();
     printk("\n");

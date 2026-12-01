@@ -49,8 +49,8 @@ static struct disk {
   struct {
     struct buf *b;
     char status;
-    char write;         // 1 for a disk write, 0 for a read
-    uint64 start;       // r_time() when the request was submitted
+    char write;   // 1 for a disk write, 0 for a read
+    uint64 start; // r_time() when the request was submitted
   } info[NUM];
 
   // disk command headers.

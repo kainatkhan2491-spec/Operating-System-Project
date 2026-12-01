@@ -1,6 +1,6 @@
-#define T_DIR     1 // Directory
-#define T_FILE    2 // File
-#define T_DEVICE  3 // Device
+#define T_DIR    1 // Directory
+#define T_FILE   2 // File
+#define T_DEVICE 3 // Device
 
 // File permission bits.  xv6 has no groups, so the group bits are stored for
 // conventional octal notation but the kernel uses only owner and other bits.
